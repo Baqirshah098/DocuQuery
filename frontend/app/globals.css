@@ -1,0 +1,69 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --canvas: #faf8f5;
+  --surface: #f4f1ea;
+  --surface-elevated: #efece4;
+  --text: #1e242b;
+  --text-muted: #5d6672;
+  --text-subtle: #707781;
+  --border: #cbc4b6;
+  --border-strong: #aaa293;
+  --brand: #526e76;
+  --brand-hover: #45616a;
+  --brand-soft: #e4ece9;
+  --brand-ink: #faf8f5;
+  --success: #4f7162;
+  --success-soft: #e3ebe6;
+  --warning: #836a43;
+  --warning-soft: #efe7d7;
+  --danger: #9a5654;
+  --danger-soft: #f2e4e2;
+  --overlay: rgba(30, 36, 43, 0.42);
+  --shadow: 0 12px 32px rgba(30, 36, 43, 0.10);
+}
+
+* { box-sizing: border-box; }
+html { min-width: 320px; background: var(--canvas); }
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--text);
+  font-family: var(--font-ui), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+}
+button, input, textarea { font: inherit; }
+button, [role="button"], label { -webkit-tap-highlight-color: transparent; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+
+::selection { background: var(--brand-soft); color: var(--text); }
+
+:where(button, input, textarea, a, [tabindex]):focus-visible {
+  outline: 3px solid var(--brand);
+  outline-offset: 3px;
+}
+
+.reading-copy {
+  max-width: 100ch;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.scroll-region { scrollbar-color: var(--border-strong) var(--surface); scrollbar-width: thin; }
+.scroll-region::-webkit-scrollbar { width: 9px; }
+.scroll-region::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 999px; }
+.scroll-region::-webkit-scrollbar-track { background: var(--surface); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
