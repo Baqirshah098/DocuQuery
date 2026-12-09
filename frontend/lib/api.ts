@@ -1,6 +1,6 @@
 import type { ChatMessage, ChatSession } from "./types";
 
-const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+const API_URL = (process.env.NEXT_PUBLIC_API_URL || "https://backend-nine-kappa-11.vercel.app").replace(/\/$/, "");
 
 export class ApiError extends Error {
   constructor(message: string, public status: number) {
