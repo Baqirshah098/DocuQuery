@@ -105,6 +105,7 @@ async def ask_chat(
         settings.llm_api_base,
         settings.llm_api_key,
         settings.llm_model,
+        fallback_model=settings.llm_fallback_model,
     )
     try:
         answer, citations = await llm.answer(request.question, chunks)

@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+import asyncio
 import json
 import re
 from typing import Any
@@ -31,10 +32,19 @@ class LLMClient(ABC):
 
 
 class OpenAICompatibleLLMClient(LLMClient):
-    def __init__(self, api_base: str, api_key: str, model: str):
+    def __init__(
+        self,
+        api_base: str,
+        api_key: str,
+        model: str,
+        fallback_model: str | None = None,
+        max_retries: int = 2,
+    ):
         self.url = api_base.rstrip("/") + "/chat/completions"
         self.api_key = api_key
         self.model = model
+        self.fallback_model = (fallback_model or "").strip() or None
+        self.max_retries = max(1, max_retries)
 
     async def answer(self, question: str, chunks: list[RetrievedChunk]) -> tuple[str, list[Citation]]:
         if not chunks:
@@ -50,39 +60,52 @@ class OpenAICompatibleLLMClient(LLMClient):
 
         context = "\n\n".join(
             f"DOCUMENT_ID: {c.document_id}\nDOCUMENT_TITLE: {c.document_title}\n"
-            f"PAGE: {c.page_number}\nCONTENT: {c.content}"
+            f"PAGE: {c.page_number}\nCONTENT: {c.content[:900]}"
             for c in chunks
         )
+        if len(context) > 12000:
+            context = context[:12000].rsplit("\n", 1)[0]
+
         system = (
             "You are a document-grounded research assistant. Answer only from the retrieved context below. "
             "Do not use outside knowledge or infer facts that are not stated in the context. "
-            "If the context does not contain enough evidence, politely state: 'I could not find this answer in the uploaded documents.' "
+            "If the context does not contain enough evidence, state: 'I could not find this answer in the uploaded documents.' "
             "Use exact source page numbers and exact quotes from the retrieved context. "
-            "Return a JSON object with exactly these keys: 'answer' and 'citations'. "
+            "Return a JSON object with exactly 'answer' and 'citations'. "
             "Each citation must contain 'document_id', 'document_title', 'page_number', and 'quote'. "
             "The quote must be copied exactly from the matching retrieved chunk. Never invent IDs, titles, pages, or text."
         )
-        try:
-            async with httpx.AsyncClient(timeout=60) as client:
-                response = await client.post(
-                    self.url,
-                    headers={"Authorization": f"Bearer {self.api_key}"},
-                    json={
-                        "model": self.model,
-                        "response_format": {"type": "json_object"},
-                        "messages": [
-                            {"role": "system", "content": system},
-                            {"role": "user", "content": f"Question: {question}\n\nRetrieved context:\n{context}"},
-                        ],
-                    },
-                )
-        except httpx.TimeoutException as exc:
-            raise LLMServiceError(504, "Gemini chat timed out") from exc
-        except httpx.RequestError as exc:
-            raise LLMServiceError(502, "Could not connect to the Gemini chat endpoint") from exc
 
-        if response.status_code >= 400:
-            raise LLMServiceError(response.status_code, f"Gemini chat request failed (HTTP {response.status_code})")
+        primary_response = await self._post_with_retries(
+            model=self.model,
+            system=system,
+            question=question[:1500],
+            context=context,
+        )
+
+        if primary_response is None:
+            if self.fallback_model and self.fallback_model != self.model:
+                fallback_response = await self._post_with_retries(
+                    model=self.fallback_model,
+                    system=system,
+                    question=question[:1500],
+                    context=context,
+                    fallback=True,
+                )
+                if fallback_response is not None:
+                    response = fallback_response
+                else:
+                    raise LLMServiceError(
+                        503,
+                        "Gemini is temporarily overloaded. Please try again shortly.",
+                    )
+            else:
+                raise LLMServiceError(
+                    503,
+                    "Gemini is temporarily overloaded. Please try again shortly.",
+                )
+        else:
+            response = primary_response
 
         try:
             content = response.json()["choices"][0]["message"]["content"]
@@ -92,6 +115,56 @@ class OpenAICompatibleLLMClient(LLMClient):
 
         answer = str(parsed.get("answer") or "I could not find this answer in the uploaded documents.")
         return format_grounded_citations(answer, parsed.get("citations", []), chunks)
+
+    async def _post_with_retries(
+        self,
+        model: str,
+        system: str,
+        question: str,
+        context: str,
+        fallback: bool = False,
+    ) -> httpx.Response | None:
+        try:
+            async with httpx.AsyncClient(timeout=30) as client:
+                for attempt in range(self.max_retries + 1):
+                    try:
+                        response = await client.post(
+                            self.url,
+                            headers={"Authorization": f"Bearer {self.api_key}"},
+                            json={
+                                "model": model,
+                                "response_format": {"type": "json_object"},
+                                "messages": [
+                                    {"role": "system", "content": system},
+                                    {"role": "user", "content": f"Question: {question}\n\nRetrieved context:\n{context}"},
+                                ],
+                            },
+                        )
+                    except httpx.TimeoutException:
+                        if attempt < self.max_retries:
+                            await asyncio.sleep(0.35 * (attempt + 1))
+                            continue
+                        raise LLMServiceError(504, "Gemini chat timed out")
+                    except httpx.RequestError as exc:
+                        raise LLMServiceError(502, "Could not connect to the Gemini chat endpoint") from exc
+
+                    status = response.status_code
+                    transient = status == 429 or status == 503 or 500 <= status <= 599
+                    if status < 400:
+                        return response
+                    if transient and attempt < self.max_retries:
+                        await asyncio.sleep(0.35 * (attempt + 1))
+                        continue
+                    if status == 503:
+                        if fallback:
+                            return None
+                        return None
+                    if status == 429:
+                        raise LLMServiceError(429, "Gemini chat is temporarily rate-limited. Please try again shortly.")
+                    raise LLMServiceError(status, f"Gemini chat request failed (HTTP {status})")
+        except httpx.TimeoutException as exc:
+            raise LLMServiceError(504, "Gemini chat timed out") from exc
+        return None
 
 
 TypeTypeError = TypeError

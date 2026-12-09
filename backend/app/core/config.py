@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     llm_api_base: str
     llm_api_key: str
     llm_model: str
+    llm_fallback_model: str | None = None
     max_upload_bytes: int = 25 * 1024 * 1024
     allowed_frontend_origins: str = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001"
     chat_rate_limit_per_minute: int = 30
