@@ -20,3 +20,7 @@ out/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Vercel metadata
+.vercel/
+frontend/.vercel/
