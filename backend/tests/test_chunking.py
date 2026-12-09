@@ -1,5 +1,5 @@
 from app.services.embedding import local_embedding
-from app.services.ingestion import PageText, chunk_pages
+from app.services.ingestion import DocumentIngestionService, PageText, chunk_pages
 
 
 def test_chunks_preserve_exact_page_numbers_and_overlap_across_page_boundaries():
@@ -28,3 +28,28 @@ def test_local_embedding_is_stable_and_768_dimensional():
     second = local_embedding("notice period and refund policy")
     assert len(first) == 768
     assert first == second
+
+
+import pytest
+
+
+class PassthroughEmbedding:
+    async def embed(self, texts):
+        return [[0.0] * 768 for _ in texts]
+
+
+@pytest.mark.asyncio
+async def test_provider_ocr_text_is_chunked(monkeypatch):
+    async def fake_ocr(file_bytes, mime_type, api_base, api_key, model):
+        return "Scanned document text that should be searchable."
+
+    monkeypatch.setattr("app.services.ingestion.vision_ocr_image", fake_ocr)
+
+    service = DocumentIngestionService(PassthroughEmbedding(), ocr_api_base="https://example", ocr_api_key="test", ocr_model="vision")
+    pages, chunks, embeddings = await service.ingest(b"fake-image", "png")
+
+    assert isinstance(pages[0], PageText)
+    assert chunks
+    assert chunks[0].page_number == 1
+    assert "Scanned document text" in chunks[0].content
+    assert len(embeddings) == len(chunks)

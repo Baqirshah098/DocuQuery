@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from io import BytesIO, StringIO
 import os
+import base64
 
 import pandas as pd
 from PIL import Image
@@ -9,6 +10,7 @@ from openpyxl import load_workbook
 from pypdf import PdfReader
 import pytesseract
 import pymupdf
+import httpx
 
 from app.services.embedding import EmbeddingClient
 
@@ -48,6 +50,8 @@ def extract_pdf_pages(file_bytes: bytes) -> list[PageText]:
 
     for index, (page, ocr_page) in enumerate(zip(reader.pages, ocr_document, strict=False), start=1):
         text = (page.extract_text() or "").strip()
+        if not text:
+            text = (ocr_page.get_text("text") or "").strip()
         if not text:
             try:
                 pix = ocr_page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
@@ -122,10 +126,13 @@ def frame_to_text(sheet_name: str, frame: pd.DataFrame) -> str:
 
 
 def extract_image_text(file_bytes: bytes) -> list[PageText]:
-    image = Image.open(BytesIO(file_bytes))
-    image.load()
-    text = pytesseract.image_to_string(image).strip()
-    return [PageText(page_number=1, text=text)]
+    try:
+        image = Image.open(BytesIO(file_bytes))
+        image.load()
+        text = pytesseract.image_to_string(image).strip()
+        return [PageText(page_number=1, text=text)]
+    except Exception:
+        return [PageText(page_number=1, text="")]
 
 
 def chunk_pages(
@@ -154,18 +161,43 @@ def chunk_pages(
 
 
 class DocumentIngestionService:
-    def __init__(self, embedding_client: EmbeddingClient):
+    def __init__(
+        self,
+        embedding_client: EmbeddingClient,
+        ocr_api_base: str = "",
+        ocr_api_key: str = "",
+        ocr_model: str = "",
+    ):
         self.embedding_client = embedding_client
+        self.ocr_api_base = ocr_api_base
+        self.ocr_api_key = ocr_api_key
+        self.ocr_model = ocr_model
 
     async def ingest(self, file_bytes: bytes, file_format: str) -> tuple[list[PageText], list[TextChunk], list[list[float]]]:
         if file_format == "pdf":
             pages = extract_pdf_pages(file_bytes)
+            if pages and not any(page.text.strip() for page in pages):
+                rendered = []
+                pdf = pymupdf.open(stream=file_bytes, filetype="pdf")
+                try:
+                    for page_index, pdf_page in enumerate(pdf, start=1):
+                        pix = pdf_page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
+                        image_bytes = pix.tobytes("png")
+                        text = await vision_ocr_image(image_bytes, "image/png", self.ocr_api_base, self.ocr_api_key, self.ocr_model)
+                        rendered.append(PageText(page_number=page_index, text=text))
+                finally:
+                    pdf.close()
+                pages = rendered
         elif file_format == "docx":
             pages = extract_docx_pages(file_bytes)
         elif file_format in {"xlsx", "xls", "csv"}:
             pages = extract_excel_pages(file_bytes, file_format)
         elif file_format in {"png", "jpg", "jpeg", "webp"}:
             pages = extract_image_text(file_bytes)
+            mime_type = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}[file_format]
+            if not pages or not pages[0].text:
+                text = await vision_ocr_image(file_bytes, mime_type, self.ocr_api_base, self.ocr_api_key, self.ocr_model)
+                pages = [PageText(page_number=1, text=text)]
         else:
             raise UnsupportedDocumentError("Unsupported document format")
 
@@ -181,3 +213,34 @@ class DocumentIngestionService:
 class PdfIngestionService(DocumentIngestionService):
     async def ingest(self, pdf_bytes: bytes) -> tuple[list[PageText], list[TextChunk], list[list[float]]]:
         return await super().ingest(pdf_bytes, "pdf")
+
+
+async def vision_ocr_image(file_bytes: bytes, mime_type: str, api_base: str, api_key: str, model: str) -> str:
+    if not api_key or not api_key.strip() or not model or not model.strip():
+        return ""
+    if not api_base:
+        return ""
+    try:
+        url = api_base.rstrip("/") + "/chat/completions"
+        encoded = base64.b64encode(file_bytes).decode("ascii")
+        async with httpx.AsyncClient(timeout=60) as client:
+            response = await client.post(
+                url,
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={
+                    "model": model,
+                    "messages": [{
+                        "role": "user",
+                        "content": [
+                            {"type": "text", "text": "Extract every readable text line from this document image. Preserve reading order and do not summarize or invent text."},
+                            {"type": "image_url", "image_url": {"url": f"data:{mime_type};base64,{encoded}"}},
+                        ],
+                    }],
+                },
+            )
+        if response.status_code >= 400:
+            return ""
+        content = response.json()["choices"][0]["message"]["content"]
+        return str(content).strip() if isinstance(content, str) else ""
+    except Exception:
+        return ""

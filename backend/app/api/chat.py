@@ -201,7 +201,12 @@ async def reindex_missing_documents(supabase: SupabaseService, settings, user_id
                 settings.embeddings_model,
                 settings.embeddings_dimensions,
             )
-            pages, chunks, embeddings = await DocumentIngestionService(embedding_client).ingest(content, file_format)
+            pages, chunks, embeddings = await DocumentIngestionService(
+                embedding_client,
+                ocr_api_base=settings.llm_api_base,
+                ocr_api_key=settings.llm_api_key,
+                ocr_model=settings.llm_model,
+            ).ingest(content, file_format)
             rows = [
                 {
                     "document_id": str(document["id"]),

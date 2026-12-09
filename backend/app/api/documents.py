@@ -87,7 +87,12 @@ async def upload_document(
                 settings.embeddings_dimensions,
             )
             try:
-                pages, chunks, embeddings = await DocumentIngestionService(embedding_client).ingest(content, file_format)
+                pages, chunks, embeddings = await DocumentIngestionService(
+                    embedding_client,
+                    ocr_api_base=settings.llm_api_base,
+                    ocr_api_key=settings.llm_api_key,
+                    ocr_model=settings.llm_model,
+                ).ingest(content, file_format)
             except NoTextExtractedError as exc:
                 raise HTTPException(status_code=422, detail="No searchable text was found. This may be a scanned or blank file; try OCR-enabled or text-based copy.") from exc
             except (DocumentExtractionError, UnsupportedDocumentError) as exc:
